@@ -35,10 +35,10 @@ across providers when a model hits rate limits, quota exhaustion, or outages.
 
 ## Tasks
 
-- [ ] 1. Scaffold package (manifest `pi.extensions`, TypeScript, `node:test`, typecheck).
-- [ ] 2. Config loader and chain parsing with validation (unit tests).
-- [ ] 3. Error classifier: transient / hard-quota / non-failover (unit tests).
-- [ ] 4. Shared cooldown store with atomic writes and backoff (unit tests).
+- [x] 1. Scaffold package (manifest `pi.extensions`, TypeScript, `node:test`, typecheck).
+- [x] 2. Config loader and chain parsing with validation (unit tests).
+- [x] 3. Error classifier: transient / hard-quota / non-failover (unit tests).
+- [x] 4. Shared cooldown store with atomic writes and backoff (unit tests).
 - [ ] 5. Virtual model router for `user` / `continuation` / `retry` (faux-provider integration test).
 - [ ] 6. Hard-quota failover via `agent_before_settle` with loop guard (integration test).
 - [ ] 7. Smoke test for `pi update` regressions and README.
@@ -46,4 +46,8 @@ across providers when a model hits rate limits, quota exhaustion, or outages.
 
 ## Evidence
 
-(commit ids and checks per task)
+- T1 `d19eed3` scaffold; typecheck ok.
+- T2 `ac78085` config parser; 18 tests.
+- T3 `31c109e` classifier; RED observed for bare-number status codes and Pi transport phrases, fixed by parent review (status codes need HTTP context).
+- T4 `1746b10` shared cooldown store; 11 tests.
+- After T1-T4: `npm test` 97/97 pass, `npm run typecheck` exit 0.
