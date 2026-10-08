@@ -1,0 +1,23 @@
+{
+  "name": "pi-role-failover",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Pi extension that fails a subagent role over to the next model in its chain when one hits rate limits, quota exhaustion, or an outage.",
+  "keywords": ["pi-package"],
+  "pi": {
+    "extensions": ["./src/index.ts"]
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.1.0 <2"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.1.0",
+    "@types/node": "22.20.5",
+    "typescript": "5.9.3"
+  }
+}
