@@ -1,0 +1,28 @@
+{
+  "cooldown": {
+    "baseMs": 300000,
+    "capMs": 3600000
+  },
+  "roles": {
+    "deep": [
+      "claude-bridge/claude-opus-5-5:medium",
+      "openai/gpt-6.1-sol:medium",
+      "antigravity/claude-opus-4-6:medium"
+    ],
+    "std": [
+      "claude-bridge/claude-sonnet-5-5:medium",
+      "openai/gpt-6-sol:medium",
+      "antigravity/gemini-3.8-flash:medium"
+    ],
+    "fast": [
+      "nan/deepseek-v4-flash:high",
+      "nan/glm5.3-flash:high",
+      "antigravity/gemini-3.7-flash:medium"
+    ],
+    "cheap": [
+      "nan/gemma4:medium",
+      "nan/qwen3.6:medium",
+      "antigravity/gemini-3.5-flash-lite:low"
+    ]
+  }
+}
