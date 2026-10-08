@@ -39,8 +39,8 @@ across providers when a model hits rate limits, quota exhaustion, or outages.
 - [x] 2. Config loader and chain parsing with validation (unit tests).
 - [x] 3. Error classifier: transient / hard-quota / non-failover (unit tests).
 - [x] 4. Shared cooldown store with atomic writes and backoff (unit tests).
-- [ ] 5. Virtual model router for `user` / `continuation` / `retry` (faux-provider integration test).
-- [ ] 6. Hard-quota failover via `agent_before_settle` with loop guard (integration test).
+- [x] 5. Virtual model router for `user` / `continuation` / `retry` (faux-provider integration test).
+- [x] 6. Hard-quota failover via `agent_before_settle` with loop guard (integration test).
 - [ ] 7. Smoke test for `pi update` regressions and README.
 - [ ] 8. Install locally, write config, point the `balanced` profile at `failover/*`, migrate `openai-codex` to `openai`, live subagent check.
 
@@ -51,3 +51,4 @@ across providers when a model hits rate limits, quota exhaustion, or outages.
 - T3 `31c109e` classifier; RED observed for bare-number status codes and Pi transport phrases, fixed by parent review (status codes need HTTP context).
 - T4 `1746b10` shared cooldown store; 11 tests.
 - After T1-T4: `npm test` 97/97 pass, `npm run typecheck` exit 0.
+- T5+T6 `269133d` (single work unit: index.ts wires both). RED: missing router module; then hard-quota run did not continue (`canContinue=false`). Finding: Pi keeps the failed assistant error in `llmMessages`, so the settle handler appends a `context_edit` omitting it before `continue: true`. Parent review fixed aborted responses clearing cooldowns and pinned `@earendil-works/pi-ai` 1.1.0. `npm test` 113/113, typecheck ok.
