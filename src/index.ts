@@ -1,12 +1,66 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+
+import { createCooldownStore } from "./cooldown.ts";
+import { loadConfig } from "./config.ts";
+import { registerHardQuotaFailover } from "./hard-quota.ts";
+import {
+  FAILOVER_PROVIDER,
+  formatFailoverStatus,
+  registerFailoverModels,
+} from "./router.ts";
+
+/** Best-effort UI feedback; skipped when no dialog-capable UI (headless). */
+function notify(ctx: ExtensionContext, message: string, type: "info" | "warning" | "error" = "info"): void {
+  if (!ctx.hasUI) return;
+  ctx.ui.notify(message, type);
+}
 
 /**
  * Role failover extension entry point.
  *
- * Tasks 1-4 only wire the config loader, failure classifier, and shared cooldown
- * store together. Virtual model registration and routing are added later.
+ * Loads the config once, shares one cooldown store across every role, and registers a
+ * `failover/<role>` virtual model plus the hard-quota settle handler.
  */
-export default function roleFailover(_pi: ExtensionAPI): void {
-  // Intentionally empty: later tasks register `failover/<role>` virtual models
-  // and the lifecycle handlers that drive routing.
+export default function roleFailover(pi: ExtensionAPI): void {
+  const { config, warnings } = loadConfig();
+  const store = createCooldownStore({
+    baseMs: config.cooldown.baseMs,
+    capMs: config.cooldown.capMs,
+  });
+
+  // Limits are unknown until a session registry exists; register now and refresh on session_start.
+  registerFailoverModels(pi, config, store);
+  registerHardQuotaFailover(pi, config, store);
+
+  let warningsReported = false;
+  pi.on("session_start", (_event, ctx) => {
+    registerFailoverModels(pi, config, store, { modelRegistry: ctx.modelRegistry });
+    if (warningsReported || warnings.length === 0) return;
+    warningsReported = true;
+    notify(ctx, `role-failover config warnings:\n${warnings.join("\n")}`, "warning");
+  });
+
+  // A successful physical response clears any stale cooldown for that target.
+  pi.on("message_end", (event, ctx) => {
+    const message = event.message;
+    if (message.role !== "assistant") return;
+    if (message.stopReason === "error" || message.stopReason === "aborted") return;
+    if (ctx.model?.provider !== FAILOVER_PROVIDER) return;
+    store.markSucceeded(`${message.provider}/${message.model}`);
+  });
+
+  pi.registerCommand("failover-status", {
+    description: "Show each failover role chain and its cooling state",
+    handler: async (_args, ctx) => {
+      notify(ctx, formatFailoverStatus(config, store));
+    },
+  });
+
+  pi.registerCommand("failover-reset", {
+    description: "Clear all failover cooldowns",
+    handler: async (_args, ctx) => {
+      store.reset();
+      notify(ctx, "role-failover: cooldowns cleared");
+    },
+  });
 }
