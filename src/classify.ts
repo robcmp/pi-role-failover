@@ -36,6 +36,11 @@ const HARD_QUOTA_PATTERNS: RegExp[] = [
   /FreeUsageLimitError/i,
   /hit your limit/i,
   /you've reached your/i,
+  // The model is unavailable to this account; waiting will not fix it either.
+  /model[^.]{0,80}\bnot supported\b/i,
+  /model_not_found/i,
+  /\bmodel\b[^.]{0,60}\b(does not exist|not found)\b/i,
+  /do(es)? not have access to (the )?model/i,
 ];
 
 /**

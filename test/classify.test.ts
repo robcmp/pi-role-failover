@@ -436,3 +436,18 @@ test("transport failures recognised by Pi fail over", () => {
 test("a 429 status keeps a generic limit-reached message transient", () => {
   assert.equal(classifyFailure("429 limit reached, retry later", "error"), "transient");
 });
+
+test("a model unavailable to the account fails over with the long cooldown", () => {
+  for (const message of [
+    `OpenAI API error (400): 400 {"detail":"The 'gpt-4' model is not supported when using Codex with a ChatGPT account."}`,
+    `404 {"error":{"code":"model_not_found","message":"The model does not exist or you do not have access to it."}}`,
+    "Error: model gemini-9 not found",
+    "You do not have access to model claude-opus-9",
+  ]) {
+    assert.equal(classifyFailure(message, "error"), "hard-quota", message);
+  }
+});
+
+test("a generic 400 bad request does not fail over", () => {
+  assert.equal(classifyFailure("400 Invalid schema for function 'read'", "error"), "none");
+});
