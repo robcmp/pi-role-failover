@@ -23,6 +23,8 @@ const HARD_QUOTA_PATTERNS: RegExp[] = [
   /quota exceeded/i,
   /exceeded your current quota/i,
   /out of budget/i,
+  // Claude Code's subscription "extra usage" pool is drained; only a reset helps.
+  /out of extra usage/i,
   /billing/i,
   /available balance/i,
   /monthly usage limit/i,

@@ -202,6 +202,18 @@ const cases: Case[] = [
     stopReason: "error",
     expected: "hard-quota",
   },
+  {
+    name: "Claude extra usage exhaustion is hard-quota",
+    message: "You're out of extra usage \u00b7 resets 6:30pm",
+    stopReason: "error",
+    expected: "hard-quota",
+  },
+  {
+    name: "a generic message mentioning out of something else is not hard-quota",
+    message: "The tool ran out of retries",
+    stopReason: "error",
+    expected: "none",
+  },
 
   // --- transient -----------------------------------------------------------
   {
@@ -450,4 +462,37 @@ test("a model unavailable to the account fails over with the long cooldown", () 
 
 test("a generic 400 bad request does not fail over", () => {
   assert.equal(classifyFailure("400 Invalid schema for function 'read'", "error"), "none");
+});
+
+test("a bare extra-usage message is hard-quota", () => {
+  assert.equal(
+    classifyFailure("You're out of extra usage · resets 6:30pm", "error"),
+    "hard-quota",
+  );
+});
+
+test("a Claude rate limit prefix plus extra usage is hard-quota", () => {
+  assert.equal(
+    classifyFailure(
+      "Claude rate limit (five_hour) \u2014 resets 6:30pm: You're out of extra usage \u00b7 resets 6:30pm",
+      "error",
+    ),
+    "hard-quota",
+  );
+});
+
+test("a plain five_hour rate limit with no explicit quota stays transient", () => {
+  assert.equal(
+    classifyFailure("Claude rate limit (five_hour) \u2014 resets 6:30pm: rate limit exceeded", "error"),
+    "transient",
+  );
+});
+
+test("generic Claude Code bridge errors do not fail over", () => {
+  assert.equal(classifyFailure("Claude Code reported an error", "error"), "none");
+  assert.equal(classifyFailure("Claude Code failed: error_max_turns", "error"), "none");
+});
+
+test("an aborted operation is none", () => {
+  assert.equal(classifyFailure("Operation aborted", "aborted"), "none");
 });
