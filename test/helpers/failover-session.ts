@@ -19,7 +19,7 @@ import {
 
 import roleFailover from "../../src/index.ts";
 import { createCooldownStore, type CooldownStore } from "../../src/cooldown.ts";
-import type { FailoverConfig } from "../../src/config.ts";
+import { parseTarget, type FailoverConfig } from "../../src/config.ts";
 
 export interface FailoverHarnessOptions {
   /** Ordered chain, for example `["faux-a/m1", "faux-b/m2"]`. */
@@ -31,9 +31,21 @@ export interface FailoverHarnessOptions {
     a?: FauxResponseStep[];
     b?: FauxResponseStep[];
   };
-  /** Extra extension factories loaded alongside the failover extension. */
+  /** Extra extension factories loaded after the failover extension. */
   extraFactories?: ExtensionFactory[];
+  /** Extra extension factories loaded before the failover extension. */
+  extraFactoriesBefore?: ExtensionFactory[];
   cooldown?: { baseMs: number; capMs: number };
+  /**
+   * Select a physical model directly instead of the `failover/<role>` virtual model.
+   * Accepts `provider/model[:thinking]`. When `directFallbacks` is omitted, the harness
+   * derives the mapping `{ [selectPhysical]: role }` so the physical failure can fail over.
+   */
+  selectPhysical?: string;
+  /** Explicit `directFallbacks` mapping written to the config file. */
+  directFallbacks?: Record<string, string>;
+  /** Built-in tool names to enable; when omitted the session runs without tools. */
+  tools?: string[];
 }
 
 export interface FailoverHarness {
@@ -65,12 +77,13 @@ export async function createFailoverHarness(
   const configPath = join(dir, "role-failover.json");
   const stateDir = join(dir, "state");
   const cooldown = options.cooldown ?? DEFAULT_COOLDOWN;
+  const directFallbacks =
+    options.directFallbacks ??
+    (options.selectPhysical !== undefined ? { [options.selectPhysical]: role } : undefined);
 
-  writeFileSync(
-    configPath,
-    `${JSON.stringify({ cooldown, roles: { [role]: options.chain } }, null, 2)}\n`,
-    "utf8",
-  );
+  const rawConfig: Record<string, unknown> = { cooldown, roles: { [role]: options.chain } };
+  if (directFallbacks !== undefined) rawConfig.directFallbacks = directFallbacks;
+  writeFileSync(configPath, `${JSON.stringify(rawConfig, null, 2)}\n`, "utf8");
 
   const previousConfig = process.env.PI_ROLE_FAILOVER_CONFIG;
   const previousStateDir = process.env.PI_ROLE_FAILOVER_STATE_DIR;
@@ -110,7 +123,11 @@ export async function createFailoverHarness(
     cwd: dir,
     agentDir: dir,
     settingsManager,
-    extensionFactories: [roleFailover, ...(options.extraFactories ?? [])],
+    extensionFactories: [
+      ...(options.extraFactoriesBefore ?? []),
+      roleFailover,
+      ...(options.extraFactories ?? []),
+    ],
   });
   await resourceLoader.reload();
 
@@ -121,14 +138,24 @@ export async function createFailoverHarness(
     resourceLoader,
     settingsManager,
     sessionManager: SessionManager.inMemory(dir),
-    noTools: "all",
+    ...(options.tools !== undefined ? { tools: options.tools } : { noTools: "all" as const }),
   });
 
   try {
     await session.bindExtensions({});
-    const virtualModel = modelRuntime.getModel("failover", role);
-    if (!virtualModel) throw new Error(`failover/${role} was not registered`);
-    await session.setModel(virtualModel);
+    let selectedModel;
+    if (options.selectPhysical !== undefined) {
+      const physical = parseTarget(options.selectPhysical);
+      if (physical === undefined) throw new Error(`invalid selectPhysical "${options.selectPhysical}"`);
+      selectedModel = modelRuntime.getModel(physical.provider, physical.model);
+      if (!selectedModel) {
+        throw new Error(`physical model ${options.selectPhysical} was not registered`);
+      }
+    } else {
+      selectedModel = modelRuntime.getModel("failover", role);
+      if (!selectedModel) throw new Error(`failover/${role} was not registered`);
+    }
+    await session.setModel(selectedModel);
   } catch (error) {
     session.dispose();
     rmSync(dir, { recursive: true, force: true });
@@ -137,7 +164,11 @@ export async function createFailoverHarness(
   }
 
   const readStore = createCooldownStore({ dir: stateDir });
-  const config: FailoverConfig = { cooldown, roles: { [role]: options.chain } };
+  const config: FailoverConfig = {
+    cooldown,
+    roles: { [role]: options.chain },
+    directFallbacks: directFallbacks ?? {},
+  };
 
   return {
     session,

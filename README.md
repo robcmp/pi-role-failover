@@ -40,8 +40,14 @@ Config file: `~/.pi/agent/role-failover.json` (see [`example/role-failover.json`
 {
   "cooldown": { "baseMs": 300000, "capMs": 3600000 },
   "roles": {
-    "std": ["claude-bridge/claude-sonnet-5-5:medium", "openai/gpt-6-sol:medium"]
-  }
+    "std": ["claude-bridge/claude-sonnet-5-5:medium", "openai/gpt-6-sol:medium"],
+    "std-oa": [
+      "claude-bridge/claude-sonnet-5-5:medium",
+      "openai/gpt-6.1-sol:medium",
+      "antigravity/gemini-3.8-flash:medium"
+    ]
+  },
+  "directFallbacks": { "openai/gpt-6.1-sol": "std-oa" }
 }
 ```
 
@@ -49,6 +55,7 @@ Config file: `~/.pi/agent/role-failover.json` (see [`example/role-failover.json`
 | --- | --- |
 | `roles.<role>` | Ordered chain of targets. The role name becomes `failover/<role>`. |
 | target | `provider/model[:thinking]`, where `thinking` is `off`…`max`. The model keeps extra slashes (e.g. `openrouter/anthropic/...`). |
+| `directFallbacks.<physical>` | Optional. A physical `provider/model` (no thinking suffix) the user selects directly, mapped to an existing role. Only valid when that role's chain contains the same physical model. |
 | `cooldown.baseMs` | First backoff step after a transient failure. Default `300000` (5 min). |
 | `cooldown.capMs` | Maximum backoff. Default `3600000` (1 h). Hard quota jumps straight to the cap. |
 
@@ -68,12 +75,38 @@ Set a role's model to `failover/<role>` in a model profile or `subagents.json`. 
 explicit thinking level wins; otherwise the profile's thinking level is used. The role still
 reports as one logical model, so nothing else in gentle-pi changes.
 
+## Direct model fallback
+
+`directFallbacks` covers the case where a task selects a physical model directly instead of a
+`failover/<role>` virtual model. It is opt-in and off by default:
+
+```json
+{ "directFallbacks": { "openai/gpt-6.1-sol": "std-oa" } }
+```
+
+- The physical model keeps running normally while it succeeds; nothing wraps manual selection.
+- On a mapped transient or hard-quota failure at settlement, the extension cools the source and
+  switches the session to `failover/<role>`, then requests one continuation. The router skips the
+  cooled source and takes the next available chain target. A transient error may first exhaust
+  Pi's built-in retry budget (three retries by default), so the switch can happen after those
+  attempts; a hard-quota error switches on the first settlement.
+- The mapping only applies while the current selection still matches the failed response. A manual
+  model change wins and is never overridden, even if it arrives during settlement.
+- After the switch the session stays on `failover/<role>` (and its routed targets) until the user
+  selects another model. The extension never returns to the failed primary mid-turn; a later turn
+  can route back to it once its cooldown clears.
+- Only the failed assistant entry is omitted from the continuation; the user prompt and any tool
+  results are preserved, and no tool is replayed.
+- A mapping is dropped with a warning unless the referenced role exists and its chain contains the
+  same physical model.
+
 ## Behavior
 
 | Situation | What happens |
 | --- | --- |
 | Transient error | Pi retries; the router cools the failed target and moves to the next target. |
 | Hard quota | Pi does not retry, so `agent_before_settle` cools the target, removes the failed error entry with a `context_edit`, and requests one continuation. |
+| Direct physical failure | When `directFallbacks` maps the selected physical model to a role, the source is cooled, the session switches to `failover/<role>`, and one continuation runs with the failed entry removed. Unmapped models are unchanged. |
 | Context overflow | Treated as a non-failover error: the run stays on the same target. |
 | Cooldown | Exponential backoff per target (`baseMs * 2^(failures-1)`), capped at `capMs`. A successful response clears the target. |
 | Shared state | Cooldowns live in `…/state/role-failover/cooldown.json` with atomic writes, so sibling subagent processes see the same state. |
@@ -92,6 +125,9 @@ reports as one logical model, so nothing else in gentle-pi changes.
 - No switch after output has started streaming within a turn.
 - The prompt cache is lost when the router switches targets.
 - `failover/<role>` relies on Pi virtual models, which are experimental.
+- A direct physical switch needs at least one other credentialed, non-cooling target in the mapped
+  role chain; otherwise the run ends on the original error. The shared per-run continuation budget
+  is `chain length - 1`, so a chain that keeps failing terminates instead of looping.
 
 ## Maintenance
 

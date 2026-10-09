@@ -8,7 +8,14 @@ import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 
 import { classifyFailure } from "./classify.ts";
 import type { CooldownKind, CooldownStore } from "./cooldown.ts";
-import { parseTarget, type FailoverConfig, type Target } from "./config.ts";
+import {
+  FAILOVER_PROVIDER,
+  parseTarget,
+  type FailoverConfig,
+  type Target,
+} from "./config.ts";
+
+export { FAILOVER_PROVIDER } from "./config.ts";
 
 /** Thinking levels offered by every `failover/<role>` selection. */
 export const FAILOVER_THINKING_LEVELS: readonly ModelThinkingLevel[] = [
@@ -19,8 +26,6 @@ export const FAILOVER_THINKING_LEVELS: readonly ModelThinkingLevel[] = [
   "high",
   "xhigh",
 ];
-
-export const FAILOVER_PROVIDER = "failover";
 
 /**
  * The subset of {@link CooldownStore} the router needs. Tests can pass a plain fake; the real

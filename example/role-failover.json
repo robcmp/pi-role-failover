@@ -14,6 +14,11 @@
       "openai/gpt-6-sol:medium",
       "antigravity/gemini-3.8-flash:medium"
     ],
+    "std-oa": [
+      "claude-bridge/claude-sonnet-5-5:medium",
+      "openai/gpt-6.1-sol:medium",
+      "antigravity/gemini-3.8-flash:medium"
+    ],
     "fast": [
       "nan/deepseek-v4-flash:high",
       "nan/glm5.3-flash:high",
@@ -24,5 +29,8 @@
       "nan/qwen3.6:medium",
       "antigravity/gemini-3.5-flash-lite:low"
     ]
+  },
+  "directFallbacks": {
+    "openai/gpt-6.1-sol": "std-oa"
   }
 }

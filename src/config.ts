@@ -24,6 +24,9 @@ const THINKING_LEVELS: readonly string[] = [
 /** Role names are lowercase alphanumeric with interior dashes. */
 const ROLE_NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
 
+/** Provider id of the virtual failover models. */
+export const FAILOVER_PROVIDER = "failover";
+
 export const COOLDOWN_DEFAULTS = {
   baseMs: 300_000,
   capMs: 3_600_000,
@@ -37,6 +40,8 @@ export interface CooldownConfig {
 export interface FailoverConfig {
   cooldown: CooldownConfig;
   roles: Record<string, string[]>;
+  /** Physical `provider/model` -> existing role name, for direct selections. */
+  directFallbacks: Record<string, string>;
 }
 
 export interface ParsedConfig {
@@ -187,6 +192,62 @@ function resolveRoles(raw: unknown, warnings: string[]): Record<string, string[]
   return roles;
 }
 
+function resolveDirectFallbacks(
+  raw: unknown,
+  roles: Record<string, string[]>,
+  warnings: string[],
+): Record<string, string> {
+  const directFallbacks: Record<string, string> = {};
+  if (raw === undefined) return directFallbacks;
+
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    warnings.push("directFallbacks must be an object mapping provider/model to a role; ignoring");
+    return directFallbacks;
+  }
+
+  for (const [key, role] of Object.entries(raw as Record<string, unknown>)) {
+    const source = parseTarget(key);
+    if (source === undefined) {
+      warnings.push(`directFallbacks: invalid physical model key "${key}"; dropping`);
+      continue;
+    }
+    if (source.thinking !== undefined) {
+      warnings.push(`directFallbacks: key "${key}" must not include a thinking suffix; dropping`);
+      continue;
+    }
+    if (source.provider === FAILOVER_PROVIDER) {
+      warnings.push(`directFallbacks: key "${key}" must not use the failover provider; dropping`);
+      continue;
+    }
+    if (typeof role !== "string" || !ROLE_NAME_RE.test(role)) {
+      warnings.push(`directFallbacks: key "${key}" must map to a role name; dropping`);
+      continue;
+    }
+    const chain = roles[role];
+    if (chain === undefined) {
+      warnings.push(`directFallbacks: key "${key}" references unknown role "${role}"; dropping`);
+      continue;
+    }
+    const chainIncludesSource = chain.some((entry) => {
+      const target = parseTarget(entry);
+      return (
+        target !== undefined &&
+        target.provider === source.provider &&
+        target.model === source.model
+      );
+    });
+    if (!chainIncludesSource) {
+      warnings.push(
+        `directFallbacks: role "${role}" chain does not include "${key}"; dropping`,
+      );
+      continue;
+    }
+    directFallbacks[key] = role;
+  }
+
+  return directFallbacks;
+}
+
 /**
  * Pure config parser. Never throws; malformed entries are dropped and reported
  * through `warnings`.
@@ -196,14 +257,16 @@ export function parseConfig(raw: unknown): ParsedConfig {
 
   if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) {
     warnings.push("config must be a JSON object; using defaults");
-    return { config: { cooldown: { ...COOLDOWN_DEFAULTS }, roles: {} }, warnings };
+    return { config: { cooldown: { ...COOLDOWN_DEFAULTS }, roles: {}, directFallbacks: {} }, warnings };
   }
 
   const root = raw as Record<string, unknown>;
+  const roles = resolveRoles(root.roles, warnings);
   return {
     config: {
       cooldown: resolveCooldown(root.cooldown, warnings),
-      roles: resolveRoles(root.roles, warnings),
+      roles,
+      directFallbacks: resolveDirectFallbacks(root.directFallbacks, roles, warnings),
     },
     warnings,
   };
@@ -219,7 +282,7 @@ export function loadConfig(path: string = defaultConfigPath()): ParsedConfig {
     text = readFileSync(path, "utf8");
   } catch {
     return {
-      config: { cooldown: { ...COOLDOWN_DEFAULTS }, roles: {} },
+      config: { cooldown: { ...COOLDOWN_DEFAULTS }, roles: {}, directFallbacks: {} },
       warnings: [`config file missing or unreadable: ${path}`],
     };
   }
@@ -229,7 +292,7 @@ export function loadConfig(path: string = defaultConfigPath()): ParsedConfig {
     raw = JSON.parse(text);
   } catch {
     return {
-      config: { cooldown: { ...COOLDOWN_DEFAULTS }, roles: {} },
+      config: { cooldown: { ...COOLDOWN_DEFAULTS }, roles: {}, directFallbacks: {} },
       warnings: [`invalid JSON in config file: ${path}`],
     };
   }

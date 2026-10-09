@@ -28,7 +28,74 @@ test("parseConfig applies default cooldown and keeps valid chains", () => {
     balanced: ["openai/gpt-5.1-codex:high", "anthropic/claude-sonnet-4-5"],
     fast: ["zai/glm-4.6:minimal"],
   });
+  assert.deepEqual(config.directFallbacks, {});
   assert.deepEqual(warnings, []);
+});
+
+test("parseConfig keeps directFallbacks whose role chain includes the source model", () => {
+  const { config, warnings } = parseConfig({
+    roles: {
+      "std-oa": ["claude-bridge/claude-sonnet-5-5:medium", "openai/gpt-6.1-sol:medium"],
+    },
+    directFallbacks: { "openai/gpt-6.1-sol": "std-oa" },
+  });
+
+  assert.deepEqual(config.directFallbacks, { "openai/gpt-6.1-sol": "std-oa" });
+  assert.deepEqual(warnings, []);
+});
+
+test("parseConfig allows two physical keys to share one role", () => {
+  const { config, warnings } = parseConfig({
+    roles: {
+      shared: ["openai/gpt-6.1-sol", "anthropic/claude-4"],
+    },
+    directFallbacks: {
+      "openai/gpt-6.1-sol": "shared",
+      "anthropic/claude-4": "shared",
+    },
+  });
+
+  assert.deepEqual(config.directFallbacks, {
+    "openai/gpt-6.1-sol": "shared",
+    "anthropic/claude-4": "shared",
+  });
+  assert.deepEqual(warnings, []);
+});
+
+test("parseConfig ignores a missing directFallbacks field", () => {
+  const { config, warnings } = parseConfig({ roles: { r: ["openai/gpt-5"] } });
+
+  assert.deepEqual(config.directFallbacks, {});
+  assert.deepEqual(warnings, []);
+});
+
+test("parseConfig drops invalid directFallbacks entries with warnings", () => {
+  const { config, warnings } = parseConfig({
+    roles: { r: ["openai/gpt-5", "openai/gpt-6.1-sol"] },
+    directFallbacks: {
+      "openai/gpt-5": "r",
+      "openai/gpt-6.1-sol:medium": "r",
+      "failover/r": "r",
+      "openai/unknown-model": "r",
+      "openai/gpt-6.1-sol": "missing-role",
+      "anthropic/claude-4": "Bad_Role",
+      "no-slash": "r",
+      "openai/gpt-5.2": 123,
+    },
+  });
+
+  assert.deepEqual(config.directFallbacks, { "openai/gpt-5": "r" });
+  assert.equal(warnings.length, 7);
+});
+
+test("parseConfig drops a whole non-object directFallbacks value", () => {
+  const { config, warnings } = parseConfig({
+    roles: { r: ["openai/gpt-5"] },
+    directFallbacks: ["openai/gpt-5"],
+  });
+
+  assert.deepEqual(config.directFallbacks, {});
+  assert.equal(warnings.length, 1);
 });
 
 test("parseConfig accepts custom cooldown values", () => {
