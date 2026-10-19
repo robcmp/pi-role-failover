@@ -13,12 +13,15 @@
  *   3. drives the real binary once with a generated two-model role chain and
  *      asserts `pi -e ./src/index.ts --list-models failover` shows the role.
  *
+ * Every `pi` call runs with project-local `node_modules/.bin` entries removed from PATH, so
+ * `npm run smoke` checks the user's installed Pi rather than the pinned devDependency.
+ *
  * No new dependencies. Every failure is reported per step and exits non-zero.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -41,10 +44,29 @@ function fail(step, detail) {
   record(step, false, detail);
 }
 
+/** True for a PATH entry that is a `node_modules/.bin` directory, as `npm run` prepends. */
+function isLocalBin(entry) {
+  return /(^|[\\/])node_modules[\\/]\.bin[\\/]?$/.test(entry);
+}
+
+/** Copy of `env` whose PATH omits `node_modules/.bin` entries, so `pi` resolves to the installed one. */
+export function withoutLocalBins(env) {
+  const path = env.PATH;
+  if (path === undefined) return { ...env };
+  return {
+    ...env,
+    PATH: path
+      .split(delimiter)
+      .filter((entry) => !isLocalBin(entry))
+      .join(delimiter),
+  };
+}
+
 function run(command, args, options = {}) {
+  const env = options.env ?? process.env;
   return spawnSync(command, args, {
     cwd: options.cwd ?? REPO_ROOT,
-    env: options.env ?? process.env,
+    env: command === "pi" ? withoutLocalBins(env) : env,
     encoding: "utf8",
     timeout: options.timeout ?? PI_TIMEOUT_MS,
   });
@@ -59,7 +81,12 @@ function output(result) {
 }
 
 function readPinnedVersion() {
-  const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
+  let pkg;
+  try {
+    pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
+  } catch (error) {
+    throw new Error(`package.json is unreadable or invalid JSON: ${error.message}`);
+  }
   return pkg.devDependencies?.[CODING_AGENT];
 }
 
@@ -307,4 +334,14 @@ function summary() {
   console.log(failed === 0 ? "\nSMOKE PASSED" : `\nSMOKE FAILED (${failed} step(s))`);
 }
 
-main();
+/** Run only when executed directly, so tests can import `withoutLocalBins`. */
+function isEntryPoint() {
+  if (process.argv[1] === undefined) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isEntryPoint()) main();

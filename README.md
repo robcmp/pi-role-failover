@@ -140,4 +140,14 @@ npm run smoke
 The unit and integration tests pin their own Pi devDependency, so they cannot prove the
 *installed* Pi still works. The smoke test compares `pi --version` with the pinned version,
 tests the installed versions when they differ, and drives the real binary with a generated
-role chain — without spending model quota.
+role chain — without spending model quota. It ignores `node_modules/.bin` when resolving `pi`, so
+`npm run smoke` checks the installed Pi, not the pinned devDependency.
+
+The extension is not tied to one Pi version: it supports any Pi in the `peerDependencies` range
+(`>=1.1.0 <2`) that exposes the extension API it uses (`pi.on`, `pi.registerVirtualModel`,
+`pi.registerCommand`, `pi.setModel`). If an installed Pi lacks any of them, the extension stays
+disabled and warns at session start, for example:
+
+```text
+role-failover disabled: this Pi does not expose pi.registerVirtualModel (requires @earendil-works/pi-coding-agent >=1.1.0 <2)
+```

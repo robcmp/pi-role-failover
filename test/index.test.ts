@@ -1,0 +1,135 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+import roleFailover from "../src/index.ts";
+
+type Handler = (event: unknown, ctx: unknown) => unknown;
+
+/** Minimal stand-in for the Pi extension API; `omit` drops methods an older or newer Pi may lack. */
+function fakePi(omit: string[] = []) {
+  const handlers = new Map<string, Handler[]>();
+  const calls: string[] = [];
+  const api: Record<string, unknown> = {
+    on(event: string, handler: Handler) {
+      calls.push(`on:${event}`);
+      handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+    },
+    registerVirtualModel(model: { provider: string; id: string }) {
+      calls.push(`registerVirtualModel:${model.provider}/${model.id}`);
+    },
+    registerCommand(name: string) {
+      calls.push(`registerCommand:${name}`);
+    },
+    async setModel() {
+      return true;
+    },
+  };
+  for (const name of omit) delete api[name];
+  return { api: api as unknown as ExtensionAPI, handlers, calls };
+}
+
+function fakeCtx() {
+  const notifications: Array<{ message: string; type: string }> = [];
+  return {
+    notifications,
+    ctx: {
+      hasUI: true,
+      ui: {
+        notify(message: string, type: string) {
+          notifications.push({ message, type });
+        },
+      },
+    },
+  };
+}
+
+function withConfig(roles: Record<string, string[]>, run: () => void): void {
+  const dir = mkdtempSync(join(tmpdir(), "role-failover-index-"));
+  const saved = {
+    config: process.env.PI_ROLE_FAILOVER_CONFIG,
+    state: process.env.PI_ROLE_FAILOVER_STATE_DIR,
+  };
+  const configPath = join(dir, "role-failover.json");
+  writeFileSync(configPath, JSON.stringify({ roles }), "utf8");
+  process.env.PI_ROLE_FAILOVER_CONFIG = configPath;
+  process.env.PI_ROLE_FAILOVER_STATE_DIR = dir;
+  try {
+    run();
+  } finally {
+    if (saved.config === undefined) delete process.env.PI_ROLE_FAILOVER_CONFIG;
+    else process.env.PI_ROLE_FAILOVER_CONFIG = saved.config;
+    if (saved.state === undefined) delete process.env.PI_ROLE_FAILOVER_STATE_DIR;
+    else process.env.PI_ROLE_FAILOVER_STATE_DIR = saved.state;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("index: a Pi without registerVirtualModel disables the extension with a clear warning", () => {
+  withConfig({ coder: ["a/one", "b/two"] }, () => {
+    const pi = fakePi(["registerVirtualModel"]);
+    assert.doesNotThrow(() => roleFailover(pi.api));
+
+    assert.deepEqual(pi.calls, ["on:session_start"]);
+    const { ctx, notifications } = fakeCtx();
+    for (const handler of pi.handlers.get("session_start") ?? []) handler({}, ctx);
+    assert.deepEqual(notifications, [
+      {
+        message:
+          "role-failover disabled: this Pi does not expose pi.registerVirtualModel " +
+          "(requires @earendil-works/pi-coding-agent >=1.1.0 <2)",
+        type: "warning",
+      },
+    ]);
+  });
+});
+
+test("index: the warning names every missing API method", () => {
+  withConfig({ coder: ["a/one", "b/two"] }, () => {
+    const pi = fakePi(["registerVirtualModel", "setModel"]);
+    roleFailover(pi.api);
+    const { ctx, notifications } = fakeCtx();
+    for (const handler of pi.handlers.get("session_start") ?? []) handler({}, ctx);
+    assert.equal(
+      notifications[0]?.message,
+      "role-failover disabled: this Pi does not expose pi.registerVirtualModel, pi.setModel " +
+        "(requires @earendil-works/pi-coding-agent >=1.1.0 <2)",
+    );
+  });
+});
+
+test("index: a Pi without pi.on still loads without throwing", () => {
+  withConfig({ coder: ["a/one", "b/two"] }, () => {
+    const pi = fakePi(["on"]);
+    const original = console.error;
+    const errors: string[] = [];
+    console.error = (message: string) => {
+      errors.push(message);
+    };
+    try {
+      assert.doesNotThrow(() => roleFailover(pi.api));
+    } finally {
+      console.error = original;
+    }
+    assert.deepEqual(pi.calls, []);
+    assert.deepEqual(errors, [
+      "role-failover disabled: this Pi does not expose pi.on " +
+        "(requires @earendil-works/pi-coding-agent >=1.1.0 <2)",
+    ]);
+  });
+});
+
+test("index: a complete Pi API registers the role model, handlers, and commands", () => {
+  withConfig({ coder: ["a/one", "b/two"] }, () => {
+    const pi = fakePi();
+    roleFailover(pi.api);
+    assert.ok(pi.calls.includes("registerVirtualModel:failover/coder"));
+    assert.ok(pi.calls.includes("on:agent_before_settle"));
+    assert.ok(pi.calls.includes("registerCommand:failover-status"));
+    assert.ok(pi.calls.includes("registerCommand:failover-reset"));
+  });
+});
