@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -48,18 +48,22 @@ function fakeCtx() {
   };
 }
 
-function withConfig(roles: Record<string, string[]>, run: () => void): void {
+function withConfig(
+  roles: Record<string, string[]>,
+  run: (dir: string) => void,
+  extra: Record<string, unknown> = {},
+): void {
   const dir = mkdtempSync(join(tmpdir(), "role-failover-index-"));
   const saved = {
     config: process.env.PI_ROLE_FAILOVER_CONFIG,
     state: process.env.PI_ROLE_FAILOVER_STATE_DIR,
   };
   const configPath = join(dir, "role-failover.json");
-  writeFileSync(configPath, JSON.stringify({ roles }), "utf8");
+  writeFileSync(configPath, JSON.stringify({ roles, ...extra }), "utf8");
   process.env.PI_ROLE_FAILOVER_CONFIG = configPath;
   process.env.PI_ROLE_FAILOVER_STATE_DIR = dir;
   try {
-    run();
+    run(dir);
   } finally {
     if (saved.config === undefined) delete process.env.PI_ROLE_FAILOVER_CONFIG;
     else process.env.PI_ROLE_FAILOVER_CONFIG = saved.config;
@@ -132,4 +136,36 @@ test("index: a complete Pi API registers the role model, handlers, and commands"
     assert.ok(pi.calls.includes("registerCommand:failover-status"));
     assert.ok(pi.calls.includes("registerCommand:failover-reset"));
   });
+});
+
+test("index: message_end records spend for a priced model selected directly", () => {
+  withConfig(
+    { coder: ["nan/flash", "b/two"] },
+    (dir) => {
+      const pi = fakePi();
+      roleFailover(pi.api);
+      const event = {
+        message: {
+          role: "assistant",
+          provider: "nan",
+          model: "flash",
+          stopReason: "stop",
+          usage: { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 },
+        },
+      };
+      // A direct physical selection: the session model is not a failover role.
+      for (const handler of pi.handlers.get("message_end") ?? []) {
+        handler(event, { model: { provider: "nan", id: "flash" } });
+      }
+      const files = readdirSync(dir).filter((name) => name.startsWith("budget-"));
+      assert.equal(files.length, 1);
+      const lines = readFileSync(join(dir, files[0]!), "utf8").trim().split("\n");
+      assert.equal(lines.length, 1);
+      assert.deepEqual(
+        { key: JSON.parse(lines[0]!).key, credits: JSON.parse(lines[0]!).credits },
+        { key: "nan/flash", credits: 10.5 },
+      );
+    },
+    { budget: { credits: 7000, prices: { "nan/flash": { input: 10.5, cached: 0.21, output: 42 } } } },
+  );
 });

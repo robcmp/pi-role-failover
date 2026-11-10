@@ -14,6 +14,7 @@ import {
 } from "../src/budget.ts";
 import { parseConfig } from "../src/config.ts";
 import { createCooldownStore } from "../src/cooldown.ts";
+import { chooseTarget, formatFailoverStatus } from "../src/router.ts";
 
 const FLASH = { input: 10.5, cached: 0.21, output: 42 };
 const PRO = { input: 66, cached: 2.2, output: 198, premium: true };
@@ -222,5 +223,97 @@ test("budget store: paused targets read as cooling until the pause ends", () => 
     assert.equal(store.isBudgetPaused("nan/flash"), true);
     assert.equal(store.cooldownUntil("nan/flash"), new Date(2026, 10, 11).getTime());
     assert.equal(store.isCooling("antigravity/free"), false);
+  });
+});
+
+// --- routing (S5, S6) ---
+
+test("routing: a budget-paused target is skipped for the next free target", () => {
+  withDir((dir) => {
+    const time = clock(2026, 10, 10);
+    const guard = createBudgetGuard({ budget: budget(), dir, now: time.now });
+    const store = withBudget(createCooldownStore({ dir, now: time.now }), guard);
+    guard.record("nan/flash", usage(0, 0, 0, 6_000_000));
+
+    const decision = chooseTarget({
+      chain: ["nan/flash:medium", "nan/qwen3.6:high"],
+      reason: "user",
+      isAvailable: () => true,
+      store,
+      selectedThinking: "medium",
+      role: "fast",
+    });
+    assert.equal(decision.raw, "nan/qwen3.6:high");
+  });
+});
+
+test("routing: a chain with every target budget-paused fails instead of spending", () => {
+  withDir((dir) => {
+    const time = clock(2026, 10, 10);
+    const guard = createBudgetGuard({ budget: budget(), dir, now: time.now });
+    const store = withBudget(createCooldownStore({ dir, now: time.now }), guard);
+    guard.record("nan/flash", usage(0, 0, 0, 6_000_000));
+
+    assert.throws(
+      () =>
+        chooseTarget({
+          chain: ["nan/flash", "nan/pro"],
+          reason: "user",
+          isAvailable: () => true,
+          store,
+          selectedThinking: "medium",
+          role: "fast",
+        }),
+      {
+        message:
+          'No usable model available for role "fast": every credentialed target is paused by the credit budget',
+      },
+    );
+  });
+});
+
+test("routing: when everything is unusable, an error-cooling target wins over a budget-paused one", () => {
+  withDir((dir) => {
+    const time = clock(2026, 10, 10);
+    const guard = createBudgetGuard({ budget: budget(), dir, now: time.now });
+    const cooldown = createCooldownStore({ dir, now: time.now, capMs: 7_200_000 });
+    const store = withBudget(cooldown, guard);
+    guard.record("nan/flash", usage(0, 0, 0, 6_000_000));
+    cooldown.markFailed("antigravity/free", "hard-quota", "quota");
+
+    const decision = chooseTarget({
+      chain: ["nan/flash", "antigravity/free"],
+      reason: "user",
+      isAvailable: () => true,
+      store,
+      selectedThinking: "medium",
+      role: "fast",
+    });
+    assert.equal(decision.raw, "antigravity/free");
+  });
+});
+
+// --- status (S8) ---
+
+test("status: shows the budget line and marks budget-paused targets", () => {
+  withDir((dir) => {
+    const time = clock(2026, 10, 12);
+    const config = parseConfig({
+      roles: { fast: ["nan/flash:medium", "nan/pro", "nan/qwen3.6"] },
+    }).config;
+    const guard = createBudgetGuard({ budget: budget(), dir, now: time.now });
+    const store = withBudget(createCooldownStore({ dir, now: time.now }), guard);
+    guard.record("nan/flash", usage(0, 0, 0, 15_000_000)); // 630 of 750 => premium paused
+
+    assert.equal(
+      formatFailoverStatus(config, store, guard),
+      [
+        "budget: day 3/28 since 2026-11-10 · spent 630.00 / today's allowance 750.00 / 7000 credits · premium paused",
+        "failover/fast",
+        "  - nan/flash:medium [ready]",
+        "  - nan/pro [budget paused (premium) until 2026-11-13 00:00]",
+        "  - nan/qwen3.6 [ready]",
+      ].join("\n"),
+    );
   });
 });
