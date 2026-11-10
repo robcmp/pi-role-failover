@@ -18,12 +18,16 @@ Branch `feat/credit-budget-guard`. Local config changes are backed up before edi
 
 ## Tasks
 
-- T1. S2-S8: budget config, ledger, pacing, router/status integration with RED/GREEN tests. Route: inline. Commit: pending.
-- T2. S9: README. Route: inline, same commit as T1.
-- T3. S10: local config backup and update, parser check. Route: inline. Commit: none (outside repo).
+- T1. S2-S8: budget config, ledger, pacing, router/status integration with RED/GREEN tests. Route: inline. Commits: `6c3c193` (S2-S5 core, ledger), `ba20438` (S5-S8 routing, status, index). Done.
+- T2. S9: README. Route: inline. Commit: `ba20438`. Done.
+- T4. Independent verification (Risk item 4: cross-process ledger). Route: gentle-ai-verify. Done: S2-S9 pass, no defects.
+- T3. S10: local config backup and update, parser check. Route: inline. Commit: none (outside repo). Done: backups `role-failover.json.bak-2026-11-10-budget`, `settings.json.bak-2026-11-10-budget`; parser 0 warnings, 8 roles, 9 prices; orchestrator openai/gpt-6.1-sol. `renewDay` set to 1 per L5. Machine TZ is America/Santiago, so the period starts ~4h after the Madrid renewal (conservative: never early).
 
 ## Log
 
 - L1 (user, verbatim): "i want taht those 7k be used well and last me all the month or at least 28days"
 - L2 (user choice): "Config + budget guard (Recommended)" - apply the new chains to role-failover.json/settings.json with backups and build a 250 credits/day pacing guard in pi-role-failover, tracked with tests.
+- L4 (evidence): RED: budget.test.ts failed (module missing), index spend test failed. GREEN: 152/152 at `6c3c193`, 157/157 at `ba20438`; `tsc --noEmit` exit 0 at both. Slice boundary: 2 commits, 861 changed lines; split at the routing seam so each commit is green. One combined `node --test budget+index` run reported the index file failed without a failing assertion; not reproduced alone or in the full suite.
+- L5 (user, verbatim): "renewal day are first day of month spain time"
+- L6 (evidence): gentle-ai-verify: S2-S9 pass; 4 processes x 200 appends = 800 lines, 800 credits; combined budget+index run 20/20; tsc exit 0; its 2 failures were ERR_MODULE_NOT_FOUND in a clone without node_modules (real repo 157/157). Parent spot-check: pi-ai openai-completions.js:1178 input = promptTokens - cacheRead - cacheWrite, so cached tokens are not double-billed.
 - L3 (context): gemma4 and qwen3.6 are unlimited (free); gemma4 is not good for code; qwen3.6 codes only small atomic tasks. Credits renew monthly (7000).
