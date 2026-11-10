@@ -37,11 +37,43 @@ export interface CooldownConfig {
   capMs: number;
 }
 
+/** Credits per 1M tokens of each type for one physical model. */
+export interface ModelPrice {
+  input: number;
+  cached: number;
+  output: number;
+  /** Defaults to `input` when omitted. */
+  cacheWrite?: number;
+  /** Paused first, once spending reaches `softPercent` of the allowance. */
+  premium?: boolean;
+}
+
+export interface BudgetConfig {
+  /** Credits available per period. */
+  credits: number;
+  /** Local day of the month the credits renew (1-28). */
+  renewDay: number;
+  /** Days the credits must last; the allowance grows by `credits / paceDays` per day. */
+  paceDays: number;
+  /** Percentage of the allowance at which premium targets pause. */
+  softPercent: number;
+  /** Physical `provider/model` -> price. Unpriced targets are free and never paced. */
+  prices: Record<string, ModelPrice>;
+}
+
+export const BUDGET_DEFAULTS = {
+  renewDay: 1,
+  paceDays: 28,
+  softPercent: 80,
+} as const;
+
 export interface FailoverConfig {
   cooldown: CooldownConfig;
   roles: Record<string, string[]>;
   /** Physical `provider/model` -> existing role name, for direct selections. */
   directFallbacks: Record<string, string>;
+  /** Optional credit pacing; absent means no target is ever paused for spend. */
+  budget?: BudgetConfig;
 }
 
 export interface ParsedConfig {
@@ -248,6 +280,89 @@ function resolveDirectFallbacks(
   return directFallbacks;
 }
 
+function isNonNegative(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function boundedInteger(
+  value: unknown,
+  name: string,
+  min: number,
+  max: number,
+  fallback: number,
+  warnings: string[],
+): number {
+  if (value === undefined) return fallback;
+  if (typeof value === "number" && Number.isInteger(value) && value >= min && value <= max) {
+    return value;
+  }
+  warnings.push(`budget.${name} must be an integer from ${min} to ${max}; using default ${fallback}`);
+  return fallback;
+}
+
+function resolvePrices(raw: unknown, warnings: string[]): Record<string, ModelPrice> {
+  const prices: Record<string, ModelPrice> = {};
+  if (raw === undefined) return prices;
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    warnings.push("budget.prices must be an object mapping provider/model to prices; ignoring");
+    return prices;
+  }
+
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const target = parseTarget(key);
+    if (target === undefined || target.thinking !== undefined || target.provider === FAILOVER_PROVIDER) {
+      warnings.push(
+        `budget.prices: key "${key}" must be a physical provider/model without thinking; dropping`,
+      );
+      continue;
+    }
+    const price = value as Record<string, unknown> | null;
+    if (
+      price === null ||
+      typeof price !== "object" ||
+      !isNonNegative(price.input) ||
+      !isNonNegative(price.cached) ||
+      !isNonNegative(price.output) ||
+      (price.cacheWrite !== undefined && !isNonNegative(price.cacheWrite))
+    ) {
+      warnings.push(`budget.prices: "${key}" needs non-negative input, cached and output credits; dropping`);
+      continue;
+    }
+    const entry: ModelPrice = { input: price.input, cached: price.cached, output: price.output };
+    if (price.cacheWrite !== undefined) entry.cacheWrite = price.cacheWrite as number;
+    if (price.premium === true) entry.premium = true;
+    prices[key] = entry;
+  }
+  return prices;
+}
+
+function resolveBudget(raw: unknown, warnings: string[]): BudgetConfig | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    warnings.push("budget must be an object; budget disabled");
+    return undefined;
+  }
+  const value = raw as Record<string, unknown>;
+  if (typeof value.credits !== "number" || !Number.isFinite(value.credits) || value.credits <= 0) {
+    warnings.push("budget.credits must be a positive number; budget disabled");
+    return undefined;
+  }
+  return {
+    credits: value.credits,
+    renewDay: boundedInteger(value.renewDay, "renewDay", 1, 28, BUDGET_DEFAULTS.renewDay, warnings),
+    paceDays: boundedInteger(value.paceDays, "paceDays", 1, 31, BUDGET_DEFAULTS.paceDays, warnings),
+    softPercent: boundedInteger(
+      value.softPercent,
+      "softPercent",
+      1,
+      99,
+      BUDGET_DEFAULTS.softPercent,
+      warnings,
+    ),
+    prices: resolvePrices(value.prices, warnings),
+  };
+}
+
 /**
  * Pure config parser. Never throws; malformed entries are dropped and reported
  * through `warnings`.
@@ -262,14 +377,14 @@ export function parseConfig(raw: unknown): ParsedConfig {
 
   const root = raw as Record<string, unknown>;
   const roles = resolveRoles(root.roles, warnings);
-  return {
-    config: {
-      cooldown: resolveCooldown(root.cooldown, warnings),
-      roles,
-      directFallbacks: resolveDirectFallbacks(root.directFallbacks, roles, warnings),
-    },
-    warnings,
+  const config: FailoverConfig = {
+    cooldown: resolveCooldown(root.cooldown, warnings),
+    roles,
+    directFallbacks: resolveDirectFallbacks(root.directFallbacks, roles, warnings),
   };
+  const budget = resolveBudget(root.budget, warnings);
+  if (budget !== undefined) config.budget = budget;
+  return { config, warnings };
 }
 
 /**
