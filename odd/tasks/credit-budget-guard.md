@@ -27,7 +27,7 @@ Branch `feat/credit-budget-guard`. Local config changes are backed up before edi
 - T1. S2-S8: budget config, ledger, pacing, router/status integration with RED/GREEN tests. Route: inline. Commits: `6c3c193` (S2-S5 core, ledger), `ba20438` (S5-S8 routing, status, index). Done.
 - T2. S9: README. Route: inline. Commit: `ba20438`. Done.
 - T5. S11-S16: account-wide estimate, sync, /failover-credits, README, with RED/GREEN tests. Route: inline (user chose after worker failure). Commits: `01fdf37` (S11-S14 core: remote-usage.ts, config, guard), `42f6ad7` (S15-S16: /failover-credits, background refresh, README). Done.
-- T6. Independent verification of T5 (Risk items 2 credential use, 4 shared state). Route: gentle-ai-verify. Pending.
+- T6. Independent verification of T5 (Risk items 2 credential use, 4 shared state). Route: gentle-ai-verify. Done: S11-S16 pass, no defects.
 - T4. Independent verification (Risk item 4: cross-process ledger). Route: gentle-ai-verify. Done: S2-S9 pass, no defects.
 - T3. S10: local config backup and update, parser check. Route: inline. Commit: none (outside repo). Done: backups `role-failover.json.bak-2026-11-10-budget`, `settings.json.bak-2026-11-10-budget`; parser 0 warnings, 8 roles, 9 prices; orchestrator openai/gpt-6.1-sol. `renewDay` set to 1 per L5. Machine TZ is America/Santiago, so the period starts ~4h after the Madrid renewal (conservative: never early).
 
@@ -47,4 +47,5 @@ Branch `feat/credit-budget-guard`. Local config changes are backed up before edi
 - L13 (evidence): worker mwbi4lno-3-6krx failed ("assistant returned no final report"); git status shows no source or test changes, so nothing partial to recover.
 - L14 (user choice): "Build it myself in this session (Recommended)".
 - L15 (evidence): RED: remote-usage.test.ts failed (no `creditsCommand` export); index /failover-credits test failed (command not registered). Config parsing for `budget.remote` was written before its test (no RED observed for that part). One test expectation was corrected from `on pace` to `premium paused` (2188 spent > 80% of the 2500 day-10 allowance). GREEN: 167/167 at `01fdf37`, 168/168 at `42f6ad7`; `tsc --noEmit` exit 0 at both; `git diff --check` clean. Slice boundary: core vs command/README.
+- L16 (evidence): gentle-ai-verify mwbiw60h-4-iy4e: S11-S16 pass, no defects; 168/168, tsc exit 0; key only in the Authorization header, errors carry only the HTTP status. Parent spot-check: `apiKey` appears only in fetchUsageByModel's header and doRefresh's call (no persistence). Local ~/.pi/agent/role-failover.json now has budget.remote (backup role-failover.json.bak-2026-11-10-remote), 0 warnings.
 - L3 (context): gemma4 and qwen3.6 are unlimited (free); gemma4 is not good for code; qwen3.6 codes only small atomic tasks. Credits renew monthly (7000).
