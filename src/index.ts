@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { createBudgetGuard, withBudget } from "./budget.ts";
+import { createBudgetGuard, creditsCommand, withBudget } from "./budget.ts";
 import { createCooldownStore } from "./cooldown.ts";
 import { loadConfig } from "./config.ts";
 import { registerHardQuotaFailover } from "./hard-quota.ts";
@@ -56,6 +56,16 @@ export default function roleFailover(pi: ExtensionAPI): void {
   const guard = config.budget === undefined ? undefined : createBudgetGuard({ budget: config.budget });
   const store = guard === undefined ? cooldowns : withBudget(cooldowns, guard);
 
+  // The usage key comes from Pi's own credential resolution; it is never stored or shown.
+  const usageKey = (ctx: ExtensionContext) => async (): Promise<string | undefined> => {
+    const provider = config.budget?.remote?.provider;
+    const registry = ctx.modelRegistry as
+      | { getApiKeyForProvider?(provider: string): Promise<string | undefined> }
+      | undefined;
+    if (provider === undefined || typeof registry?.getApiKeyForProvider !== "function") return undefined;
+    return registry.getApiKeyForProvider(provider);
+  };
+
   // Limits are unknown until a session registry exists; register now and refresh on session_start.
   registerFailoverModels(pi, config, store);
   registerHardQuotaFailover(pi, config, store);
@@ -63,6 +73,7 @@ export default function roleFailover(pi: ExtensionAPI): void {
   let warningsReported = false;
   pi.on("session_start", (_event, ctx) => {
     registerFailoverModels(pi, config, store, { modelRegistry: ctx.modelRegistry });
+    void guard?.refresh(usageKey(ctx));
     if (warningsReported || warnings.length === 0) return;
     warningsReported = true;
     notify(ctx, `role-failover config warnings:\n${warnings.join("\n")}`, "warning");
@@ -75,6 +86,8 @@ export default function roleFailover(pi: ExtensionAPI): void {
     // Spend counts for every priced response, whatever selected the model and however it ended.
     if (guard !== undefined && message.usage !== undefined) {
       guard.record(`${message.provider}/${message.model}`, message.usage);
+      // Skipped while the cached account-wide usage is fresher than `refreshMinutes`.
+      void guard.refresh(usageKey(ctx));
     }
     if (message.stopReason === "error" || message.stopReason === "aborted") return;
     if (ctx.model?.provider !== FAILOVER_PROVIDER) return;
@@ -85,6 +98,17 @@ export default function roleFailover(pi: ExtensionAPI): void {
     description: "Show each failover role chain and its cooling state",
     handler: async (_args, ctx) => {
       notify(ctx, formatFailoverStatus(config, store, guard));
+    },
+  });
+
+  pi.registerCommand("failover-credits", {
+    description: "Show remaining credits, or `sync <remaining>` to set them from the provider dashboard",
+    handler: async (args, ctx) => {
+      if (guard === undefined) {
+        notify(ctx, "role-failover: no budget configured");
+        return;
+      }
+      notify(ctx, await creditsCommand(guard, args ?? "", () => guard.refresh(usageKey(ctx))));
     },
   });
 

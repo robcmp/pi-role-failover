@@ -154,6 +154,53 @@ How pacing works:
 and marks paused targets as `[budget paused (premium) until 2026-11-13 00:00]`.
 `/failover-reset` clears cooldowns only; it never erases recorded spend.
 
+### Account-wide credits (several devices and other agents)
+
+The ledger only sees this machine's Pi. When the same credits are also spent on another computer
+or by other agents (Hermes, scripts), add a `remote` block so the guard reads the account's usage:
+
+```json
+{
+  "budget": {
+    "credits": 7000,
+    "renewDay": 1,
+    "remote": { "provider": "nan", "url": "https://api.nan.builders/v1/usage", "refreshMinutes": 5 }
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `remote.provider` | Pi provider whose API key reads the usage (resolved by Pi; never stored or shown), and the prefix used to find each remote model in `prices`. Default `nan`. |
+| `remote.url` | HTTPS usage endpoint returning `totals.by_model[]`. Default `https://api.nan.builders/v1/usage`. |
+| `remote.refreshMinutes` | Minimum minutes between reads, shared through the state directory. Default `5`. |
+| `remote.cachedRatio` | Cached share of prompt tokens (0-1) used until this machine has seen its own. Default `0`. |
+
+- **Estimate.** The usage endpoint reports prompt and completion tokens per model for the whole
+  account, but not how many prompt tokens were cached, and cached input is far cheaper. Each
+  model's cached share is taken from this machine's own Pi responses for that model (then from
+  all models, then `cachedRatio`). The default `0` prices every prompt token as fresh input, so
+  the estimate errs high and the budget pauses early rather than late.
+- **Between reads**, local spend recorded after the last read is added on top.
+- **Fallbacks.** A failed read keeps the last good value and marks it `stale`; with no read yet
+  this period the guard uses the local ledger and says `local only`.
+- **UTC days.** The usage API counts UTC days, so the period start can shift by your timezone
+  offset.
+- **Exact balance.** NaN's `/api/usage/credits` needs a signed-in browser or CLI session and
+  refuses API keys, so the guard does not use it. Instead, read the remaining credits on the
+  dashboard and run `/failover-credits sync <remaining>`: spend becomes
+  `(credits - remaining)` plus only the usage estimated after that moment. A sync applies to the
+  current period on this machine only.
+
+`/failover-credits` reads the usage (when due) and shows, for example:
+
+```
+credits: ~4812 of 7000 left (estimated; synced 2026-11-10 14:03; usage read 3 min ago) · day 10/28 · today's allowance 2500 · premium paused
+```
+
+Invalid input such as `/failover-credits sync abc` changes nothing and prints
+`usage: /failover-credits sync <remaining credits>`.
+
 ## Behavior
 
 | Situation | What happens |
@@ -173,6 +220,7 @@ and marks paused targets as `[budget paused (premium) until 2026-11-13 00:00]`.
 | --- | --- |
 | `/failover-status` | Show each role chain and its cooling state. |
 | `/failover-reset` | Clear all cooldowns. |
+| `/failover-credits` | Show remaining credits; `sync <remaining>` sets them from the provider dashboard. |
 
 ## Limits
 
