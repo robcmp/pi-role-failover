@@ -59,7 +59,26 @@ export interface BudgetConfig {
   softPercent: number;
   /** Physical `provider/model` -> price. Unpriced targets are free and never paced. */
   prices: Record<string, ModelPrice>;
+  /** Optional account-wide usage source; absent means only this machine's ledger counts. */
+  remote?: RemoteUsageConfig;
 }
+
+export interface RemoteUsageConfig {
+  /** Pi provider whose API key reads the usage, and the prefix of remote model ids in `prices`. */
+  provider: string;
+  /** HTTPS usage endpoint returning `totals.by_model[]`. */
+  url: string;
+  refreshMinutes: number;
+  /** Cached share of prompt tokens used when no local response shows one (0-1). */
+  cachedRatio: number;
+}
+
+export const REMOTE_DEFAULTS = {
+  provider: "nan",
+  url: "https://api.nan.builders/v1/usage",
+  refreshMinutes: 5,
+  cachedRatio: 0,
+} as const;
 
 export const BUDGET_DEFAULTS = {
   renewDay: 1,
@@ -336,6 +355,58 @@ function resolvePrices(raw: unknown, warnings: string[]): Record<string, ModelPr
   return prices;
 }
 
+function resolveRemote(raw: unknown, warnings: string[]): RemoteUsageConfig | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    warnings.push("budget.remote must be an object; remote usage disabled");
+    return undefined;
+  }
+  const value = raw as Record<string, unknown>;
+  const remote: RemoteUsageConfig = { ...REMOTE_DEFAULTS };
+
+  if (value.url !== undefined) {
+    let valid = false;
+    if (typeof value.url === "string") {
+      try {
+        valid = new URL(value.url).protocol === "https:";
+      } catch {
+        valid = false;
+      }
+    }
+    if (!valid) {
+      warnings.push("budget.remote.url must be an https URL; remote usage disabled");
+      return undefined;
+    }
+    remote.url = value.url as string;
+  }
+
+  if (value.provider !== undefined) {
+    if (typeof value.provider === "string" && /^[A-Za-z0-9._-]+$/.test(value.provider)) {
+      remote.provider = value.provider;
+    } else {
+      warnings.push(`budget.remote.provider must be a provider id; using default ${REMOTE_DEFAULTS.provider}`);
+    }
+  }
+
+  if (value.refreshMinutes !== undefined) {
+    if (isPositiveInteger(value.refreshMinutes)) remote.refreshMinutes = value.refreshMinutes;
+    else
+      warnings.push(
+        `budget.remote.refreshMinutes must be a positive integer; using default ${REMOTE_DEFAULTS.refreshMinutes}`,
+      );
+  }
+
+  if (value.cachedRatio !== undefined) {
+    if (isNonNegative(value.cachedRatio) && value.cachedRatio <= 1) remote.cachedRatio = value.cachedRatio;
+    else
+      warnings.push(
+        `budget.remote.cachedRatio must be a number from 0 to 1; using default ${REMOTE_DEFAULTS.cachedRatio}`,
+      );
+  }
+
+  return remote;
+}
+
 function resolveBudget(raw: unknown, warnings: string[]): BudgetConfig | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (typeof raw !== "object" || Array.isArray(raw)) {
@@ -347,7 +418,7 @@ function resolveBudget(raw: unknown, warnings: string[]): BudgetConfig | undefin
     warnings.push("budget.credits must be a positive number; budget disabled");
     return undefined;
   }
-  return {
+  const budget: BudgetConfig = {
     credits: value.credits,
     renewDay: boundedInteger(value.renewDay, "renewDay", 1, 28, BUDGET_DEFAULTS.renewDay, warnings),
     paceDays: boundedInteger(value.paceDays, "paceDays", 1, 31, BUDGET_DEFAULTS.paceDays, warnings),
@@ -361,6 +432,9 @@ function resolveBudget(raw: unknown, warnings: string[]): BudgetConfig | undefin
     ),
     prices: resolvePrices(value.prices, warnings),
   };
+  const remote = resolveRemote(value.remote, warnings);
+  if (remote !== undefined) budget.remote = remote;
+  return budget;
 }
 
 /**
