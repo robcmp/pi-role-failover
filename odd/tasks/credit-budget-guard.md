@@ -32,7 +32,7 @@ Branch `feat/credit-budget-guard`. Local config changes are backed up before edi
 - T2. S9: README. Route: inline. Commit: `ba20438`. Done.
 - T5. S11-S16: account-wide estimate, sync, /failover-credits, README, with RED/GREEN tests. Route: inline (user chose after worker failure). Commits: `01fdf37` (S11-S14 core: remote-usage.ts, config, guard), `42f6ad7` (S15-S16: /failover-credits, background refresh, README). Done.
 - T6. Independent verification of T5 (Risk items 2 credential use, 4 shared state). Route: gentle-ai-verify. Done: S11-S16 pass, no defects.
-- T7. S17-S20: exact credits from /v1/usage `credits`, billed-credits and cached_tokens fallbacks, display, README, RED/GREEN tests. Route: gentle-ai-worker (context backstop). Blocked: worker mwe9svte-1-ea5o failed ("assistant reported an error (unavailable)"), no changes; awaiting user decision.
+- T7. S17-S20: exact credits from /v1/usage `credits`, billed-credits and cached_tokens fallbacks, display, README, RED/GREEN tests. Route: gentle-ai-worker (context backstop). Route changed to inline (user choice L21). Commit: see L22. Done.
 - T8. Independent verification of T7 (Risk items 2, 4). Route: gentle-ai-verify. Pending.
 - T4. Independent verification (Risk item 4: cross-process ledger). Route: gentle-ai-verify. Done: S2-S9 pass, no defects.
 - T3. S10: local config backup and update, parser check. Route: inline. Commit: none (outside repo). Done: backups `role-failover.json.bak-2026-11-10-budget`, `settings.json.bak-2026-11-10-budget`; parser 0 warnings, 8 roles, 9 prices; orchestrator openai/gpt-6.1-sol. `renewDay` set to 1 per L5. Machine TZ is America/Santiago, so the period starts ~4h after the Madrid renewal (conservative: never early).
@@ -58,4 +58,6 @@ Branch `feat/credit-budget-guard`. Local config changes are backed up before edi
 - L18 (user, verbatim): "now we have the api endpoint https://nan.builders/docs/api#tag/usage/GET/usage"
 - L19 (evidence): https://nan.builders/openapi.json (1.0.0) GET /usage now documents `credits` (UsageCredits: period_start, period_end, allowance, used, remaining, pack_credits, pack_expires_at, frozen; "reports your current billing period whatever window you ask for"; null if not billed in credits), plus `cached_tokens` and `credits` (one decimal) on UsageRow, UsageTotals and UsageModelTotals.
 - L20 (evidence): worker mwe9svte-1-ea5o failed as unavailable; git status clean at 9396a4c, nothing partial.
+- L21 (user choice): "Build it myself here (Recommended)".
+- L22 (evidence): RED: 4 new remote-usage tests failed (no `exact` source, period/day from renewDay, no billed-credits or cached_tokens fallback, `~` and sync in exact mode). GREEN 172/172; tsc exit 0 (rerun after a stale read). Ledger stays keyed by the configured renewDay so local-after-read spend is still found when the provider period is UTC. Day in exact mode = floor(days since period_start).
 - L3 (context): gemma4 and qwen3.6 are unlimited (free); gemma4 is not good for code; qwen3.6 codes only small atomic tasks. Credits renew monthly (7000).
