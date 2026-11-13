@@ -176,30 +176,40 @@ or by other agents (Hermes, scripts), add a `remote` block so the guard reads th
 | `remote.refreshMinutes` | Minimum minutes between reads, shared through the state directory. Default `5`. |
 | `remote.cachedRatio` | Cached share of prompt tokens (0-1) used until this machine has seen its own. Default `0`. |
 
-- **Estimate.** The usage endpoint reports prompt and completion tokens per model for the whole
-  account, but not how many prompt tokens were cached, and cached input is far cheaper. Each
-  model's cached share is taken from this machine's own Pi responses for that model (then from
-  all models, then `cachedRatio`). The default `0` prices every prompt token as fresh input, so
-  the estimate errs high and the budget pauses early rather than late.
+- **Exact balance (preferred).** The usage response includes a `credits` object for the current
+  billing period (`period_start`, `period_end`, `allowance`, `used`, `remaining`,
+  `pack_credits`, `frozen`). When it is present, spend is `allowance - remaining`, and the
+  provider's period and allowance drive the pace instead of `credits` and `renewDay` (which stay
+  as the fallback). Pack credits are shown but not paced. `/failover-credits sync` is not needed
+  and changes nothing in this mode.
 - **Between reads**, local spend recorded after the last read is added on top.
-- **Fallbacks.** A failed read keeps the last good value and marks it `stale`; with no read yet
-  this period the guard uses the local ledger and says `local only`.
-- **UTC days.** The usage API counts UTC days, so the period start can shift by your timezone
-  offset.
-- **Exact balance.** NaN's `/api/usage/credits` needs a signed-in browser or CLI session and
-  refuses API keys, so the guard does not use it. Instead, read the remaining credits on the
-  dashboard and run `/failover-credits sync <remaining>`: spend becomes
-  `(credits - remaining)` plus only the usage estimated after that moment. A sync applies to the
+- **Fallbacks** when `credits` is missing or malformed: the credits billed per model
+  (`totals.by_model[].credits`), then an estimate from prices that uses each model's
+  `cached_tokens` for the cached split. Only when `cached_tokens` is absent does the cached share
+  come from this machine's own Pi responses (then all models, then `cachedRatio`; the default
+  `0` prices every prompt token as fresh input, so that estimate errs high). In these estimated
+  modes `/failover-credits sync <remaining>` anchors spend to the dashboard balance: spend
+  becomes `(credits - remaining)` plus only the usage estimated after that moment, for the
   current period on this machine only.
+- **Stale or offline.** A failed read keeps the last good value and marks it `stale`; with no
+  read yet this period the guard uses the local ledger and says `local only`.
+- **UTC days.** The usage API counts UTC days, so an estimated period start can shift by your
+  timezone offset. The local ledger stays keyed by the configured `renewDay`.
 
 `/failover-credits` reads the usage (when due) and shows, for example:
 
 ```
-credits: ~4812 of 7000 left (estimated; synced 2026-11-10 14:03; usage read 3 min ago) · day 10/28 · today's allowance 2500 · premium paused
+credits: 4812 of 7000 left (+1200 pack) (exact; usage read 3 min ago) · day 12/28 · today's allowance 3000 · on pace
 ```
 
+`frozen` is added inside the parentheses while the provider has frozen credit billing, and
+`(+N pack)` is omitted when no pack credits are left. In estimated modes the number starts with
+`~`, for example
+`credits: ~4812 of 7000 left (estimated; synced 2026-11-10 14:03; usage read 3 min ago) · …`.
+
 Invalid input such as `/failover-credits sync abc` changes nothing and prints
-`usage: /failover-credits sync <remaining credits>`.
+`usage: /failover-credits sync <remaining credits>`. With an exact balance,
+`/failover-credits sync <n>` prints `credits come from the provider; sync is not needed`.
 
 ## Behavior
 

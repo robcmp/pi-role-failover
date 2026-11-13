@@ -315,3 +315,149 @@ test("credits command: shows remaining credits, source, sync time, usage age and
     );
   });
 });
+
+// --- exact credits from the usage endpoint (S17-S20) ---
+
+function utcClock(iso: string) {
+  let current = Date.parse(iso);
+  return {
+    now: () => current,
+    advance(ms: number) {
+      current += ms;
+    },
+  };
+}
+
+function creditsBody(credits: Record<string, unknown> | null, rows: Array<Record<string, unknown>> = []) {
+  return {
+    object: "usage.report",
+    totals: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, api_requests: 0, by_model: rows },
+    credits,
+  };
+}
+
+const NOVEMBER = {
+  period_start: "2026-11-01T00:00:00Z",
+  period_end: "2026-12-01T00:00:00Z",
+  allowance: 7000,
+  used: 2188,
+  remaining: 4812,
+  pack_credits: 0,
+  pack_expires_at: null,
+  frozen: false,
+};
+
+test("exact credits: spent is allowance minus remaining plus local spend after the read", async () => {
+  await withDir(async (dir) => {
+    const time = utcClock("2026-11-12T15:00:00Z");
+    const { fetchFn } = fakeFetch([{ status: 200, body: creditsBody(NOVEMBER) }]);
+    const guard = createBudgetGuard({ budget: budget(), dir, now: time.now, fetchFn });
+    await guard.refresh(async () => KEY);
+    assert.equal(guard.status().spent, 2188);
+    assert.equal(guard.status().source, "exact");
+
+    time.advance(1_000);
+    guard.record("nan/deepseek-v4-flash", { output: 1_000_000 });
+    assert.equal(guard.status().spent, 2188 + 42);
+  });
+});
+
+test("exact credits: the period, day and pacing total come from the response, not renewDay", async () => {
+  await withDir(async (dir) => {
+    const time = utcClock("2026-11-12T15:00:00Z");
+    const config = { ...budget(), renewDay: 10, credits: 1000 };
+    config.prices = { ...config.prices, "nan/deepseek-v4-pro": { input: 66, cached: 2.2, output: 198, premium: true } };
+    const { fetchFn } = fakeFetch([
+      { status: 200, body: creditsBody(NOVEMBER) },
+      { status: 200, body: creditsBody({ ...NOVEMBER, used: 2500, remaining: 4500 }) },
+    ]);
+    const guard = createBudgetGuard({ budget: config, dir, now: time.now, fetchFn });
+    await guard.refresh(async () => KEY);
+
+    const status = guard.status();
+    assert.equal(status.start, Date.parse("2026-11-01T00:00:00Z"));
+    assert.equal(status.end, Date.parse("2026-12-01T00:00:00Z"));
+    assert.equal(status.day, 11);
+    assert.equal(status.credits, 7000);
+    assert.equal(status.allowance, 3000);
+    assert.equal(status.state, "on pace");
+    assert.equal(guard.pause("nan/deepseek-v4-pro"), undefined);
+
+    time.advance(6 * 60_000);
+    await guard.refresh(async () => KEY);
+    // 2500 spent is past 80% of 3000 (2400): premium models pause, flash ones do not.
+    assert.equal(guard.pause("nan/deepseek-v4-pro"), "premium");
+    assert.equal(guard.pause("nan/deepseek-v4-flash"), undefined);
+  });
+});
+
+test("fallbacks: billed credits per model, then the cached_tokens split, never throwing on bad credits", async () => {
+  await withDir(async (dir) => {
+    const time = clock(2026, 10, 12);
+    const { fetchFn } = fakeFetch([
+      {
+        status: 200,
+        body: creditsBody(null, [
+          { model: "deepseek-v4-flash", prompt_tokens: 1, completion_tokens: 1, credits: 120.5 },
+          { model: "qwen3.6", prompt_tokens: 1, completion_tokens: 1, credits: 0 },
+        ]),
+      },
+    ]);
+    const guard = createBudgetGuard({ budget: budget(), dir, now: time.now, fetchFn });
+    await guard.refresh(async () => KEY);
+    assert.equal(guard.status().spent, 120.5);
+    assert.equal(guard.status().source, "estimated");
+  });
+
+  await withDir(async (dir) => {
+    const time = clock(2026, 10, 12);
+    const { fetchFn } = fakeFetch([
+      {
+        status: 200,
+        body: creditsBody({ allowance: "lots" }, [
+          { model: "deepseek-v4-flash", prompt_tokens: 10_000_000, cached_tokens: 9_000_000, completion_tokens: 1_000_000 },
+        ]),
+      },
+    ]);
+    const guard = createBudgetGuard({ budget: budget(), dir, now: time.now, fetchFn });
+    await guard.refresh(async () => KEY);
+    // 9M cached * 0.21 + 1M fresh * 10.5 + 1M output * 42, with no local history at all.
+    assert.equal(guard.status().spent.toFixed(4), (1.89 + 10.5 + 42).toFixed(4));
+    assert.equal(guard.status().stale, false);
+  });
+});
+
+test("exact credits command: shows packs and frozen, and sync changes nothing", async () => {
+  await withDir(async (dir) => {
+    const time = utcClock("2026-11-12T15:00:00Z");
+    const { fetchFn } = fakeFetch([
+      { status: 200, body: creditsBody({ ...NOVEMBER, pack_credits: 1200 }) },
+    ]);
+    const guard = createBudgetGuard({ budget: budget(), dir, now: time.now, fetchFn });
+    await guard.refresh(async () => KEY);
+    time.advance(3 * 60_000);
+    assert.equal(
+      await creditsCommand(guard, "", async () => {}),
+      "credits: 4812 of 7000 left (+1200 pack) (exact; usage read 3 min ago) · day 12/28 · today's allowance 3000 · on pace",
+    );
+
+    const before = readdirSync(dir).sort();
+    assert.equal(
+      await creditsCommand(guard, "sync 100", async () => {}),
+      "credits come from the provider; sync is not needed",
+    );
+    assert.deepEqual(readdirSync(dir).sort(), before);
+    assert.equal(guard.status().spent, 2188);
+  });
+
+  await withDir(async (dir) => {
+    const time = utcClock("2026-11-12T15:00:00Z");
+    const { fetchFn } = fakeFetch([{ status: 200, body: creditsBody({ ...NOVEMBER, frozen: true }) }]);
+    const guard = createBudgetGuard({ budget: budget(), dir, now: time.now, fetchFn });
+    await guard.refresh(async () => KEY);
+    assert.equal(
+      await creditsCommand(guard, "", async () => {}),
+      "credits: 4812 of 7000 left (exact; frozen; usage read 0 min ago) · day 12/28 · today's allowance 3000 · on pace",
+    );
+  });
+});

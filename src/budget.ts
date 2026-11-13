@@ -4,10 +4,11 @@ import { join } from "node:path";
 import type { BudgetConfig, ModelPrice } from "./config.ts";
 import { defaultStateDir, type CooldownStore } from "./cooldown.ts";
 import {
-  fetchUsageByModel,
+  fetchUsage,
   readJson,
   usageUrl,
   writeJsonAtomic,
+  type ExactCredits,
   type RemoteByModel,
 } from "./remote-usage.ts";
 
@@ -39,8 +40,15 @@ export interface BudgetStatus extends BudgetPeriod {
   credits: number;
   paceDays: number;
   state: "on pace" | "premium paused" | "paid models paused";
-  /** `estimated` when an account-wide usage snapshot backs `spent`, else this machine's ledger. */
-  source: "estimated" | "local only";
+  /**
+   * `exact` when the provider reported the credit balance, `estimated` when only account-wide
+   * usage backs `spent`, else `local only` (this machine's ledger).
+   */
+  source: "exact" | "estimated" | "local only";
+  /** Purchased pack credits left, reported with an exact balance. */
+  packCredits?: number;
+  /** The provider froze credit billing (for example, a failed payment). */
+  frozen?: boolean;
   /** The last refresh failed or the snapshot is older than twice the refresh interval. */
   stale: boolean;
   /** The guard's clock when this status was computed. */
@@ -85,6 +93,7 @@ interface RemoteSnapshot {
   periodStart: number;
   fetchedAt: number;
   byModel: RemoteByModel;
+  credits?: ExactCredits;
 }
 
 interface SyncState {
@@ -230,11 +239,17 @@ export function createBudgetGuard(options: BudgetGuardOptions): BudgetGuard {
 
   const remoteEstimate = (snapshot: RemoteSnapshot, view: LedgerView): number => {
     let credits = 0;
+    const rows = Object.values(snapshot.byModel);
+    // Credits the provider billed per model beat any estimate from prices.
+    if (rows.length > 0 && rows.every((row) => typeof row.credits === "number")) {
+      return rows.reduce((sum, row) => sum + row.credits!, 0);
+    }
     for (const [model, usage] of Object.entries(snapshot.byModel)) {
       const key = `${remote!.provider}/${model}`;
       const price = budget.prices[key];
       if (price === undefined) continue;
-      const ratio = cachedRatio(view, key);
+      const ratio =
+        usage.cached !== undefined && usage.prompt > 0 ? usage.cached / usage.prompt : cachedRatio(view, key);
       credits +=
         (usage.prompt * (ratio * price.cached + (1 - ratio) * price.input) +
           usage.completion * price.output) /
@@ -243,22 +258,34 @@ export function createBudgetGuard(options: BudgetGuardOptions): BudgetGuard {
     return credits;
   };
 
+  /**
+   * The cached snapshot when it still describes the current period: an exact balance whose
+   * provider period contains now, or an estimate taken for the configured period.
+   */
   const currentSnapshot = (period: BudgetPeriod): RemoteSnapshot | undefined => {
     if (remote === undefined) return undefined;
     const snapshot = readJson<RemoteSnapshot>(remoteFile);
     if (
       snapshot === undefined ||
-      snapshot.periodStart !== period.start ||
       typeof snapshot.fetchedAt !== "number" ||
       snapshot.byModel === null ||
       typeof snapshot.byModel !== "object"
     ) {
       return undefined;
     }
-    return snapshot;
+    const exact = snapshot.credits;
+    if (exact !== undefined) {
+      const time = now();
+      return time >= exact.periodStart && time < exact.periodEnd ? snapshot : undefined;
+    }
+    return snapshot.periodStart === period.start ? snapshot : undefined;
   };
 
-  /** Spend before any sync: the account-wide estimate plus later local spend, else the ledger. */
+  /**
+   * Spend before any sync: the provider's balance or account-wide estimate plus local spend
+   * recorded after it was read, else this machine's ledger. The ledger stays keyed by the
+   * configured period, since local spend is only added for the time after each read.
+   */
   const measure = (period: BudgetPeriod) => {
     const view = readLedger(ledgerFile(period));
     const snapshot = currentSnapshot(period);
@@ -267,17 +294,35 @@ export function createBudgetGuard(options: BudgetGuardOptions): BudgetGuard {
     }
     let after = 0;
     for (const entry of view.entries) if (entry.t > snapshot.fetchedAt) after += entry.credits;
+    if (snapshot.credits !== undefined) {
+      const exact = snapshot.credits;
+      return { estimate: exact.allowance - exact.remaining + after, source: "exact" as const, snapshot };
+    }
     return { estimate: remoteEstimate(snapshot, view) + after, source: "estimated" as const, snapshot };
   };
 
   const status = (): BudgetStatus => {
     const time = now();
-    const period = budgetPeriod(time, budget.renewDay);
-    const measured = measure(period);
+    const configured = budgetPeriod(time, budget.renewDay);
+    const measured = measure(configured);
+    const exact = measured.snapshot?.credits;
+    // With an exact balance, the provider's period and allowance drive the pace.
+    const period: BudgetPeriod =
+      exact === undefined
+        ? configured
+        : {
+            start: exact.periodStart,
+            end: exact.periodEnd,
+            day: Math.floor((time - exact.periodStart) / DAY_MS),
+          };
+    const total = exact?.allowance ?? budget.credits;
     let spent = measured.estimate;
     const synced = readJson<SyncState>(syncFile);
     const sync =
-      synced !== undefined && synced.periodStart === period.start && typeof synced.remaining === "number"
+      exact === undefined &&
+      synced !== undefined &&
+      synced.periodStart === configured.start &&
+      typeof synced.remaining === "number"
         ? synced
         : undefined;
     if (sync !== undefined) {
@@ -287,7 +332,7 @@ export function createBudgetGuard(options: BudgetGuardOptions): BudgetGuard {
           ? anchored + Math.max(0, measured.estimate - sync.estimateAtSync)
           : Math.max(measured.estimate, anchored);
     }
-    const allowance = allowanceFor(budget, period.day);
+    const allowance = total * Math.min(1, (period.day + 1) / budget.paceDays);
     const stale =
       remote !== undefined &&
       measured.snapshot !== undefined &&
@@ -302,7 +347,7 @@ export function createBudgetGuard(options: BudgetGuardOptions): BudgetGuard {
       ...period,
       spent,
       allowance,
-      credits: budget.credits,
+      credits: total,
       paceDays: budget.paceDays,
       state,
       source: measured.source,
@@ -310,6 +355,10 @@ export function createBudgetGuard(options: BudgetGuardOptions): BudgetGuard {
       checkedAt: time,
     };
     if (measured.snapshot !== undefined) result.fetchedAt = measured.snapshot.fetchedAt;
+    if (exact !== undefined) {
+      result.packCredits = exact.packCredits;
+      result.frozen = exact.frozen;
+    }
     if (sync !== undefined) result.syncedAt = sync.at;
     return result;
   };
@@ -323,8 +372,10 @@ export function createBudgetGuard(options: BudgetGuardOptions): BudgetGuard {
     try {
       const apiKey = await getApiKey();
       if (apiKey === undefined || apiKey.length === 0) return;
-      const byModel = await fetchUsageByModel(usageUrl(remote.url, period.start, time), apiKey, fetchFn);
-      writeJsonAtomic(remoteFile, { periodStart: period.start, fetchedAt: time, byModel } satisfies RemoteSnapshot);
+      const usage = await fetchUsage(usageUrl(remote.url, period.start, time), apiKey, fetchFn);
+      const snapshot: RemoteSnapshot = { periodStart: period.start, fetchedAt: time, byModel: usage.byModel };
+      if (usage.credits !== undefined) snapshot.credits = usage.credits;
+      writeJsonAtomic(remoteFile, snapshot);
       lastRefreshFailed = false;
     } catch {
       lastRefreshFailed = true;
@@ -370,7 +421,7 @@ export function createBudgetGuard(options: BudgetGuardOptions): BudgetGuard {
       if (pause(key) === undefined) return undefined;
       const current = status();
       // Once the allowance is the full credits, it only grows again when the period renews.
-      return current.allowance >= budget.credits ? current.end : nextLocalMidnight(now());
+      return current.allowance >= current.credits ? current.end : nextLocalMidnight(now());
     },
 
     status,
@@ -436,14 +487,20 @@ export function formatCreditsLine(guard: BudgetGuard): string {
   const current = guard.status();
   const now = current.checkedAt;
   const notes: string[] = [current.source];
+  if (current.frozen === true) notes.push("frozen");
   if (current.stale) notes.push("stale");
   if (current.syncedAt !== undefined) notes.push(`synced ${localDateTime(current.syncedAt)}`);
-  if (current.source === "estimated" && current.fetchedAt !== undefined) {
+  if (current.source !== "local only" && current.fetchedAt !== undefined) {
     notes.push(`usage read ${Math.max(0, Math.floor((now - current.fetchedAt) / 60_000))} min ago`);
   }
   const left = Math.max(0, Math.round(current.credits - current.spent));
+  const exact = current.source === "exact";
+  const pack =
+    exact && current.packCredits !== undefined && current.packCredits > 0
+      ? ` (+${Math.round(current.packCredits)} pack)`
+      : "";
   return (
-    `credits: ~${left} of ${current.credits} left (${notes.join("; ")})` +
+    `credits: ${exact ? "" : "~"}${left} of ${current.credits} left${pack} (${notes.join("; ")})` +
     ` · day ${current.day + 1}/${current.paceDays}` +
     ` · today's allowance ${Math.round(current.allowance)} · ${current.state}`
   );
@@ -468,6 +525,7 @@ export async function creditsCommand(
   if (words[0] !== "sync" || words.length !== 2 || !/^\d+(\.\d+)?$/.test(words[1]!)) return CREDITS_USAGE;
   const remaining = Number(words[1]);
   await refresh();
+  if (guard.status().source === "exact") return "credits come from the provider; sync is not needed";
   guard.sync(remaining);
   return `credits: synced ${words[1]} remaining\n${formatCreditsLine(guard)}`;
 }
