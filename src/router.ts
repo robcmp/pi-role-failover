@@ -6,6 +6,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 
+import { formatBudgetLine, formatBudgetPause, type BudgetGuard } from "./budget.ts";
 import { classifyFailure } from "./classify.ts";
 import type { CooldownKind, CooldownStore } from "./cooldown.ts";
 import {
@@ -35,6 +36,8 @@ export interface RoutingStore {
   markFailed(target: string, kind: CooldownKind, error: string): void;
   isCooling(target: string): boolean;
   cooldownUntil(target: string): number | undefined;
+  /** Paused by the credit budget; such targets never serve as a last resort. */
+  isBudgetPaused?(target: string): boolean;
 }
 
 /** Physical model reference the route request reports for a previous or failed request. */
@@ -110,7 +113,9 @@ function explicitOrSelected(target: Target, selectedThinking: ModelThinkingLevel
  *   (for example a context overflow) stays on the failed model.
  *
  * When every credentialed target is cooling, the one whose cooldown ends first wins so the run can
- * still make progress. When nothing has credentials, this throws an error naming the role.
+ * still make progress. Budget-paused targets are never that last resort, so spend stays paced.
+ * When nothing has credentials, or every credentialed target is budget-paused, this throws an error
+ * naming the role.
  */
 export function chooseTarget(params: ChooseTargetParams): RoutingDecision {
   const { chain, reason, previous, failed, isAvailable, store, selectedThinking, role } = params;
@@ -123,9 +128,15 @@ export function chooseTarget(params: ChooseTargetParams): RoutingDecision {
     if (credentialed.length === 0) {
       throw new Error(`No usable model available for role "${role}": no chain target has credentials`);
     }
-    let best = credentialed[0]!;
+    const unpaused = credentialed.filter((target) => store.isBudgetPaused?.(targetKey(target)) !== true);
+    if (unpaused.length === 0) {
+      throw new Error(
+        `No usable model available for role "${role}": every credentialed target is paused by the credit budget`,
+      );
+    }
+    let best = unpaused[0]!;
     let bestUntil = store.cooldownUntil(targetKey(best)) ?? 0;
-    for (const target of credentialed.slice(1)) {
+    for (const target of unpaused.slice(1)) {
       const until = store.cooldownUntil(targetKey(target)) ?? 0;
       if (until < bestUntil) {
         best = target;
@@ -282,17 +293,25 @@ export function registerFailoverModels(
 }
 
 /** Format the cooling state of every role for the `/failover-status` command. */
-export function formatFailoverStatus(config: FailoverConfig, store: CooldownStore): string {
+export function formatFailoverStatus(
+  config: FailoverConfig,
+  store: CooldownStore,
+  guard?: BudgetGuard,
+): string {
   const lines: string[] = [];
   const roles = Object.entries(config.roles);
   if (roles.length === 0) return "role-failover: no roles configured";
+  if (guard !== undefined) lines.push(formatBudgetLine(guard));
   const snapshot = store.snapshot();
   for (const [role, chain] of roles) {
     lines.push(`failover/${role}`);
     for (const raw of chain) {
       const target = parseTarget(raw);
       const key = target !== undefined ? targetKey(target) : raw;
-      if (store.isCooling(key)) {
+      const budgetPause = guard === undefined ? undefined : formatBudgetPause(guard, key);
+      if (budgetPause !== undefined) {
+        lines.push(`  - ${raw} [${budgetPause}]`);
+      } else if (store.isCooling(key)) {
         const until = store.cooldownUntil(key);
         const entry = snapshot.targets[key];
         lines.push(

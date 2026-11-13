@@ -100,6 +100,117 @@ reports as one logical model, so nothing else in gentle-pi changes.
 - A mapping is dropped with a warning unless the referenced role exists and its chain contains the
   same physical model.
 
+## Credit budget
+
+An optional `budget` block paces spend on credit-billed models so a monthly credit pack lasts the
+month. Without it nothing changes.
+
+```json
+{
+  "budget": {
+    "credits": 7000,
+    "renewDay": 10,
+    "paceDays": 28,
+    "softPercent": 80,
+    "prices": {
+      "nan/deepseek-v4-flash": { "input": 10.5, "cached": 0.21, "output": 42 },
+      "nan/deepseek-v4-pro": { "input": 66, "cached": 2.2, "output": 198, "premium": true }
+    }
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `credits` | Credits per period. Required; an invalid value disables the budget with a warning. |
+| `renewDay` | Local day of the month (1-28) the credits renew. Default `1`. |
+| `paceDays` | Days the credits must last. Default `28`. |
+| `softPercent` | Share of today's allowance (1-99) at which `premium` targets pause. Default `80`. |
+| `prices.<provider/model>` | Credits per 1M tokens: `input`, `cached`, `output`, optional `cacheWrite` (defaults to `input`), optional `premium: true`. |
+
+A target without a price is free (an unlimited model or a subscription) and is never paused.
+
+How pacing works:
+
+- **Allowance.** On day `d` of the period (0 on the renew day) you may have spent
+  `credits * min(1, (d + 1) / paceDays)`. With 7000 credits over 28 days that is 250 more per
+  day, and credits you do not use carry over to later days.
+- **Spend.** Every assistant response from a priced model adds its cost to a per-period ledger
+  (`budget-<period start>.jsonl` in the state directory), shared by sibling subagent processes. It
+  counts whatever selected the model, including direct selections and failed responses that
+  report usage.
+- **Soft limit.** At `softPercent` of today's allowance, `premium` targets pause, so chains fall
+  through to cheaper ones.
+- **Allowance reached.** Every priced target pauses, so chains use free models or subscriptions.
+  Pauses lift at the next local midnight, when the allowance grows, or when the period renews once
+  the full credits are spent.
+- **Nothing left.** If every credentialed target in a chain is paused by the budget, the run fails
+  with `every credentialed target is paused by the credit budget` instead of spending more. End
+  chains with a free model to avoid that.
+- **Manual choice wins.** A model you select directly is never blocked; its spend still counts.
+
+`/failover-status` starts with a budget line, for example
+`budget: day 3/28 since 2026-11-10 · spent 630.00 / today's allowance 750.00 / 7000 credits · premium paused`,
+and marks paused targets as `[budget paused (premium) until 2026-11-13 00:00]`.
+`/failover-reset` clears cooldowns only; it never erases recorded spend.
+
+### Account-wide credits (several devices and other agents)
+
+The ledger only sees this machine's Pi. When the same credits are also spent on another computer
+or by other agents (Hermes, scripts), add a `remote` block so the guard reads the account's usage:
+
+```json
+{
+  "budget": {
+    "credits": 7000,
+    "renewDay": 1,
+    "remote": { "provider": "nan", "url": "https://api.nan.builders/v1/usage", "refreshMinutes": 5 }
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `remote.provider` | Pi provider whose API key reads the usage (resolved by Pi; never stored or shown), and the prefix used to find each remote model in `prices`. Default `nan`. |
+| `remote.url` | HTTPS usage endpoint returning `totals.by_model[]`. Default `https://api.nan.builders/v1/usage`. |
+| `remote.refreshMinutes` | Minimum minutes between reads, shared through the state directory. Default `5`. |
+| `remote.cachedRatio` | Cached share of prompt tokens (0-1) used until this machine has seen its own. Default `0`. |
+
+- **Exact balance (preferred).** The usage response includes a `credits` object for the current
+  billing period (`period_start`, `period_end`, `allowance`, `used`, `remaining`,
+  `pack_credits`, `frozen`). When it is present, spend is `allowance - remaining`, and the
+  provider's period and allowance drive the pace instead of `credits` and `renewDay` (which stay
+  as the fallback). Pack credits are shown but not paced. `/failover-credits sync` is not needed
+  and changes nothing in this mode.
+- **Between reads**, local spend recorded after the last read is added on top.
+- **Fallbacks** when `credits` is missing or malformed: the credits billed per model
+  (`totals.by_model[].credits`), then an estimate from prices that uses each model's
+  `cached_tokens` for the cached split. Only when `cached_tokens` is absent does the cached share
+  come from this machine's own Pi responses (then all models, then `cachedRatio`; the default
+  `0` prices every prompt token as fresh input, so that estimate errs high). In these estimated
+  modes `/failover-credits sync <remaining>` anchors spend to the dashboard balance: spend
+  becomes `(credits - remaining)` plus only the usage estimated after that moment, for the
+  current period on this machine only.
+- **Stale or offline.** A failed read keeps the last good value and marks it `stale`; with no
+  read yet this period the guard uses the local ledger and says `local only`.
+- **UTC days.** The usage API counts UTC days, so an estimated period start can shift by your
+  timezone offset. The local ledger stays keyed by the configured `renewDay`.
+
+`/failover-credits` reads the usage (when due) and shows, for example:
+
+```
+credits: 4812 of 7000 left (+1200 pack) (exact; usage read 3 min ago) · day 12/28 · today's allowance 3000 · on pace
+```
+
+`frozen` is added inside the parentheses while the provider has frozen credit billing, and
+`(+N pack)` is omitted when no pack credits are left. In estimated modes the number starts with
+`~`, for example
+`credits: ~4812 of 7000 left (estimated; synced 2026-11-10 14:03; usage read 3 min ago) · …`.
+
+Invalid input such as `/failover-credits sync abc` changes nothing and prints
+`usage: /failover-credits sync <remaining credits>`. With an exact balance,
+`/failover-credits sync <n>` prints `credits come from the provider; sync is not needed`.
+
 ## Behavior
 
 | Situation | What happens |
@@ -119,6 +230,7 @@ reports as one logical model, so nothing else in gentle-pi changes.
 | --- | --- |
 | `/failover-status` | Show each role chain and its cooling state. |
 | `/failover-reset` | Clear all cooldowns. |
+| `/failover-credits` | Show remaining credits; `sync <remaining>` sets them from the provider dashboard. |
 
 ## Limits
 
